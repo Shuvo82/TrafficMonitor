@@ -25,6 +25,23 @@ namespace OpenHardwareMonitorApi
         }
     }
 
+    //获取传感器的值，如果传感器当前没有有效的值则返回false
+    static bool TryGetSensorValue(ISensor^ sensor, float& value)
+    {
+        Nullable<float> sensor_value = sensor->Value;
+        if (!sensor_value.HasValue || Single::IsNaN(sensor_value.Value))
+            return false;
+        value = sensor_value.Value;
+        return true;
+    }
+
+    //记录启用某一类硬件监控时发生的错误
+    static void AppendErrorMessage(System::Exception^ e)
+    {
+        if (!error_message.empty())
+            error_message += L"\r\n";
+        error_message += ClrStringToStdWstring(e->Message);
+    }
 
     std::shared_ptr<IOpenHardwareMonitor> CreateInstance()
     {
@@ -55,10 +72,12 @@ namespace OpenHardwareMonitorApi
     {
         if (m_gpu_nvidia_temperature >= 0)
             return m_gpu_nvidia_temperature;
+        else if (m_gpu_intel_discrete_found)    //Intel独立显卡优先于AMD和Intel的核芯显卡
+            return m_gpu_intel_temperature;
         else if (m_gpu_ati_temperature >= 0)
             return m_gpu_ati_temperature;
         else
-            return m_gpu_intel_temperature;
+            return m_gpu_intel_integrated_temperature;
     }
 
     float COpenHardwareMonitor::HDDTemperature()
@@ -75,10 +94,12 @@ namespace OpenHardwareMonitorApi
     {
         if (m_gpu_nvidia_usage >= 0)
             return m_gpu_nvidia_usage;
+        else if (m_gpu_intel_discrete_found)
+            return m_gpu_intel_usage;
         else if (m_gpu_ati_usage >= 0)
             return m_gpu_ati_usage;
         else
-            return m_gpu_intel_usage;
+            return m_gpu_intel_integrated_usage;
     }
 
     float COpenHardwareMonitor::CpuFreq()
@@ -108,22 +129,53 @@ namespace OpenHardwareMonitorApi
 
     void COpenHardwareMonitor::SetCpuEnable(bool enable)
     {
-        MonitorGlobal::Instance()->computer->IsCpuEnabled = enable;
+        m_cpu_enable = enable;
+        ApplyCpuGpuEnable();
     }
 
     void COpenHardwareMonitor::SetGpuEnable(bool enable)
     {
-        MonitorGlobal::Instance()->computer->IsGpuEnabled = enable;
+        m_gpu_enable = enable;
+        ApplyCpuGpuEnable();
+    }
+
+    void COpenHardwareMonitor::ApplyCpuGpuEnable()
+    {
+        try
+        {
+            auto computer = MonitorGlobal::Instance()->computer;
+            //LibreHardwareMonitor仅在启用了CPU监控时才会检测Intel显卡，因此启用GPU监控时必须先启用CPU监控
+            computer->IsCpuEnabled = m_cpu_enable || m_gpu_enable;
+            computer->IsGpuEnabled = m_gpu_enable;
+        }
+        catch (System::Exception^ e)
+        {
+            AppendErrorMessage(e);
+        }
     }
 
     void COpenHardwareMonitor::SetHddEnable(bool enable)
     {
-        MonitorGlobal::Instance()->computer->IsStorageEnabled = enable;
+        try
+        {
+            MonitorGlobal::Instance()->computer->IsStorageEnabled = enable;
+        }
+        catch (System::Exception^ e)
+        {
+            AppendErrorMessage(e);
+        }
     }
 
     void COpenHardwareMonitor::SetMainboardEnable(bool enable)
     {
-        MonitorGlobal::Instance()->computer->IsMotherboardEnabled = enable;
+        try
+        {
+            MonitorGlobal::Instance()->computer->IsMotherboardEnabled = enable;
+        }
+        catch (System::Exception^ e)
+        {
+            AppendErrorMessage(e);
+        }
     }
 
     bool COpenHardwareMonitor::GetCPUFreq(IHardware^ hardware, float& freq) {
@@ -174,6 +226,10 @@ namespace OpenHardwareMonitorApi
         case HardwareType::GpuNvidia: case HardwareType::GpuAmd: case HardwareType::GpuIntel:
             temperature_name = L"GPU Core";
             break;
+        case HardwareType::Storage:
+            //NVMe硬盘还有“Warning Temperature”和“Critical Temperature”传感器，它们是温度阈值，不能参与平均值的计算
+            temperature_name = L"Composite Temperature";
+            break;
         default:
             break;
         }
@@ -182,7 +238,9 @@ namespace OpenHardwareMonitorApi
             //找到温度传感器
             if (hardware->Sensors[i]->SensorType == SensorType::Temperature)
             {
-                float cur_temperture = Convert::ToDouble(hardware->Sensors[i]->Value);
+                float cur_temperture{};
+                if (!TryGetSensorValue(hardware->Sensors[i], cur_temperture))
+                    continue;
                 all_temperature.push_back(cur_temperture);
                 if (hardware->Sensors[i]->Name == temperature_name) //如果找到了名称为temperature_name的温度传感器，则将温度保存到core_temperature里
                     core_temperature = cur_temperture;
@@ -214,6 +272,7 @@ namespace OpenHardwareMonitorApi
     bool COpenHardwareMonitor::GetCpuTemperature(IHardware^ hardware, float& temperature)
     {
         temperature = -1;
+        float core_average{ -1 };
         m_all_cpu_temperature.clear();
         for (int i = 0; i < hardware->Sensors->Length; i++)
         {
@@ -221,12 +280,24 @@ namespace OpenHardwareMonitorApi
             if (hardware->Sensors[i]->SensorType == SensorType::Temperature)
             {
                 String^ name = hardware->Sensors[i]->Name;
+                //“Distance to TjMax”是距离温度上限的差值，不是温度
+                if (name->Contains(L"Distance to TjMax"))
+                    continue;
+                float cur_temperture{};
+                if (!TryGetSensorValue(hardware->Sensors[i], cur_temperture))
+                    continue;
                 //保存每个CPU传感器的温度
-                m_all_cpu_temperature[ClrStringToStdWstring(name)] = Convert::ToDouble(hardware->Sensors[i]->Value);
+                m_all_cpu_temperature[ClrStringToStdWstring(name)] = cur_temperture;
+                if (name == L"Core Average")
+                    core_average = cur_temperture;
             }
         }
-        //计算平均温度
-        if (!m_all_cpu_temperature.empty())
+        //计算平均温度，优先使用传感器提供的核心平均温度
+        if (core_average > 0)
+        {
+            temperature = core_average;
+        }
+        else if (!m_all_cpu_temperature.empty())
         {
             float sum{};
             for (const auto& item : m_all_cpu_temperature)
@@ -238,18 +309,24 @@ namespace OpenHardwareMonitorApi
 
     bool COpenHardwareMonitor::GetGpuUsage(IHardware^ hardware, float& gpu_usage)
     {
-        float usage_max = 0;
+        float usage_max = -1;   //没有找到有效的负载时返回-1
         for (int i = 0; i < hardware->Sensors->Length; i++)
         {
             //找到负载
             if (hardware->Sensors[i]->SensorType == SensorType::Load)
             {
-                float cur_gpu_usage = Convert::ToDouble(hardware->Sensors[i]->Value);
+                float cur_gpu_usage{};
+                if (!TryGetSensorValue(hardware->Sensors[i], cur_gpu_usage))
+                    continue;
                 if (hardware->Sensors[i]->Name == L"GPU Core")
                 {
                     gpu_usage = cur_gpu_usage;
                     return true;
                 }
+
+                //显存占用不是GPU利用率
+                if (hardware->Sensors[i]->Name == L"GPU Memory")
+                    continue;
 
                 //计算最大值
                 if (cur_gpu_usage > usage_max)
@@ -257,7 +334,7 @@ namespace OpenHardwareMonitorApi
             }
         }
         gpu_usage = usage_max;
-        return true;
+        return usage_max >= 0;
     }
 
     bool COpenHardwareMonitor::GetHddUsage(IHardware^ hardware, float& hdd_usage)
@@ -293,11 +370,15 @@ namespace OpenHardwareMonitorApi
         m_gpu_nvidia_temperature = -1;
         m_gpu_ati_temperature = -1;
         m_gpu_intel_temperature = -1;
+        m_gpu_intel_integrated_temperature = -1;
         m_hdd_temperature = -1;
         m_main_board_temperature = -1;
         m_gpu_nvidia_usage = -1;
         m_gpu_ati_usage = -1;
         m_gpu_intel_usage = -1;
+        m_gpu_intel_integrated_usage = -1;
+        m_gpu_intel_discrete_found = false;
+        m_all_cpu_temperature.clear();
         m_all_hdd_temperature.clear();
         m_all_hdd_usage.clear();
         m_cpu_freq = -1;
@@ -345,6 +426,8 @@ namespace OpenHardwareMonitorApi
                 switch (computer->Hardware[i]->HardwareType)
                 {
                 case HardwareType::Cpu:
+                    if (!m_cpu_enable)  //仅为了检测Intel显卡而启用了CPU监控
+                        break;
                     if (m_cpu_temperature < 0)
                         GetCpuTemperature(computer->Hardware[i], m_cpu_temperature);
                     if (m_cpu_freq < 0)
@@ -365,10 +448,21 @@ namespace OpenHardwareMonitorApi
                         GetGpuUsage(computer->Hardware[i], m_gpu_ati_usage);
                     break;
                 case HardwareType::GpuIntel:
-                    if (m_gpu_intel_temperature < 0)
-                        GetHardwareTemperature(computer->Hardware[i], m_gpu_intel_temperature);
-                    if (m_gpu_intel_usage < 0)
-                        GetGpuUsage(computer->Hardware[i], m_gpu_intel_usage);
+                    if (computer->Hardware[i]->Identifier->ToString()->StartsWith(L"/gpu-intel-integrated"))
+                    {
+                        if (m_gpu_intel_integrated_temperature < 0)
+                            GetHardwareTemperature(computer->Hardware[i], m_gpu_intel_integrated_temperature);
+                        if (m_gpu_intel_integrated_usage < 0)
+                            GetGpuUsage(computer->Hardware[i], m_gpu_intel_integrated_usage);
+                    }
+                    else
+                    {
+                        m_gpu_intel_discrete_found = true;
+                        if (m_gpu_intel_temperature < 0)
+                            GetHardwareTemperature(computer->Hardware[i], m_gpu_intel_temperature);
+                        if (m_gpu_intel_usage < 0)
+                            GetGpuUsage(computer->Hardware[i], m_gpu_intel_usage);
+                    }
                     break;
                 case HardwareType::Storage:
                 {

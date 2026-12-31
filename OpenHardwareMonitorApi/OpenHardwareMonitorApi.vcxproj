@@ -99,7 +99,12 @@
   <ImportGroup Condition="'$(Configuration)|$(Platform)'=='Release|ARM64EC'" Label="PropertySheets">
     <Import Project="$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props" Condition="exists('$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props')" Label="LocalAppDataPlatform" />
   </ImportGroup>
-  <PropertyGroup Label="UserMacros" />
+  <PropertyGroup Label="UserMacros">
+    <!-- LibreHardwareMonitorLib ships a separate build per CPU architecture; its dependencies are shared. -->
+    <LhmLibDir>$(ProjectDir)lib\win-x64\</LhmLibDir>
+    <LhmLibDir Condition="'$(Platform)'=='Win32'">$(ProjectDir)lib\win-x86\</LhmLibDir>
+    <LhmCommonLibDir>$(ProjectDir)lib\common\</LhmCommonLibDir>
+  </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">
     <LinkIncremental>true</LinkIncremental>
     <IncludePath>$(ProjectDir)..\include;$(IncludePath)</IncludePath>
@@ -197,7 +202,7 @@
   </ItemDefinitionGroup>
   <ItemGroup>
     <Reference Include="LibreHardwareMonitorLib">
-      <HintPath>LibreHardwareMonitorLib.dll</HintPath>
+      <HintPath>$(LhmLibDir)LibreHardwareMonitorLib.dll</HintPath>
     </Reference>
     <Reference Include="System" />
     <Reference Include="System.Data" />
@@ -232,4 +237,11 @@
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets">
   </ImportGroup>
+  <!-- LibreHardwareMonitorLib fails to load at run time unless all of these DLLs are next to TrafficMonitor.exe. -->
+  <Target Name="CopyLibreHardwareMonitorDlls" AfterTargets="Build">
+    <ItemGroup>
+      <LhmDll Include="$(LhmLibDir)*.dll;$(LhmCommonLibDir)*.dll" />
+    </ItemGroup>
+    <Copy SourceFiles="@(LhmDll)" DestinationFolder="$(OutDir)" SkipUnchangedFiles="true" />
+  </Target>
 </Project>

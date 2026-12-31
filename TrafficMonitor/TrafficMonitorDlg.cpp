@@ -1491,7 +1491,12 @@ void CTrafficMonitorDlg::DoMonitorAcquisition()
         //theApp.m_hdd_temperature = theApp.m_pMonitor->HDDTemperature();
         theApp.m_main_board_temperature = theApp.m_pMonitor->MainboardTemperature();
         if (!gpu_usage_acquired)
+        {
             theApp.m_gpu_usage = theApp.m_pMonitor->GpuUsage();
+            //如果没有从硬件监控库获取到GPU利用率，则使用PDH获取（和任务管理器相同的数据来源）
+            if (theApp.m_gpu_usage < 0 && !m_gpu_usage_helper.GetGpuUsage(theApp.m_gpu_usage))
+                theApp.m_gpu_usage = -1;
+        }
         if (!cpu_freq_acquired)
             theApp.m_cpu_freq = theApp.m_pMonitor->CpuFreq();
         //获取CPU温度

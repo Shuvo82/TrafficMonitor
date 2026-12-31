@@ -35,6 +35,8 @@ namespace OpenHardwareMonitorApi {
         virtual void SetMainboardEnable(bool enable) override;
 
     private:
+        //将CPU和GPU的启用状态应用到LibreHardwareMonitor
+        void ApplyCpuGpuEnable();
         bool GetHardwareTemperature(IHardware^ hardware, float& temperature);
         bool GetCpuTemperature(IHardware^ hardware, float& temperature);
         bool GetGpuUsage(IHardware^ hardware, float& gpu_usage);
@@ -49,12 +51,17 @@ namespace OpenHardwareMonitorApi {
         float m_cpu_temperature{};
         float m_gpu_nvidia_temperature{};
         float m_gpu_ati_temperature{};
-        float m_gpu_intel_temperature{};
+        float m_gpu_intel_temperature{};            //Intel独立显卡
+        float m_gpu_intel_integrated_temperature{}; //Intel核芯显卡
         float m_hdd_temperature{};
         float m_main_board_temperature{};
         float m_gpu_nvidia_usage{};
         float m_gpu_ati_usage{};
         float m_gpu_intel_usage{};
+        float m_gpu_intel_integrated_usage{};
+        bool m_gpu_intel_discrete_found{};
+        bool m_cpu_enable{};
+        bool m_gpu_enable{};
         float m_cpu_freq{};
         float m_cpu_usage{};
         std::map<std::wstring, float> m_all_hdd_temperature;

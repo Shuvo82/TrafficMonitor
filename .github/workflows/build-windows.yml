@@ -1,0 +1,67 @@
+# Builds the full x64 version (with temperature and GPU monitoring).
+# main.yml only builds the "lite" version, which has no hardware monitoring.
+name: Build Windows x64
+
+on:
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    # Pinned: this image has Visual Studio 2022 (v143) with MFC and C++/CLI, which the projects need.
+    runs-on: windows-2022
+
+    steps:
+    - uses: actions/checkout@v7
+
+    - uses: microsoft/setup-msbuild@v3
+
+    - name: Build
+      run: msbuild TrafficMonitor.sln -t:TrafficMonitor -p:Configuration=Release -p:Platform=x64 -m -v:minimal
+
+    - name: Collect files
+      shell: pwsh
+      run: |
+        $files = 'TrafficMonitor.exe', 'OpenHardwareMonitorApi.dll', 'LibreHardwareMonitorLib.dll',
+          'BlackSharp.Core.dll', 'DiskInfoToolkit.dll', 'HidSharp.dll', 'RAMSPDToolkit-NDD.dll',
+          'System.Buffers.dll', 'System.Memory.dll', 'System.Numerics.Vectors.dll',
+          'System.Runtime.CompilerServices.Unsafe.dll'
+        New-Item -ItemType Directory package | Out-Null
+        foreach ($f in $files) { Copy-Item "Bin/x64/Release/$f" package -ErrorAction Stop }
+        Copy-Item TrafficMonitor/skins package/skins -Recurse
+        Copy-Item README_FIRST.txt, LICENSE package
+
+    # Windows PowerShell runs on .NET Framework, like TrafficMonitor, so a missing or mismatched DLL fails here.
+    - name: Check that the hardware library loads
+      shell: powershell
+      run: |
+        Copy-Item package smoke -Recurse
+        Add-Type -Path (Resolve-Path smoke/LibreHardwareMonitorLib.dll)
+        $c = New-Object LibreHardwareMonitor.Hardware.Computer
+        $c.Open()
+        $c.IsCpuEnabled = $true
+        $c.IsGpuEnabled = $true
+        $c.IsStorageEnabled = $true
+        $c.IsMotherboardEnabled = $true
+        foreach ($h in $c.Hardware) { $h.Update(); "$($h.HardwareType): $($h.Name), $($h.Sensors.Count) sensors" }
+        $c.Close()
+
+    - name: Check that the program starts
+      shell: powershell
+      run: |
+        $dir = (Resolve-Path smoke).Path
+        $p = Start-Process "$dir\TrafficMonitor.exe" -WorkingDirectory $dir -PassThru
+        if ($p.WaitForExit(15000)) { throw "TrafficMonitor.exe exited early with code $($p.ExitCode)" }
+        $p.Refresh()
+        $p.Modules | Where-Object { $_.FileName -like "$dir*" } | ForEach-Object { $_.ModuleName }
+        Stop-Process -Id $p.Id -Force
+
+    - uses: actions/upload-artifact@v7
+      with:
+        name: TrafficMonitor-x64
+        path: package
+        if-no-files-found: error

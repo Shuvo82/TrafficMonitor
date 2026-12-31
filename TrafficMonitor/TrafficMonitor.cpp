@@ -1153,6 +1153,10 @@ void CTrafficMonitorApp::UpdateOpenHardwareMonitorEnableState()
         m_pMonitor->SetGpuEnable(m_general_data.IsHardwareEnable(HI_GPU));
         m_pMonitor->SetHddEnable(m_general_data.IsHardwareEnable(HI_HDD));
         m_pMonitor->SetMainboardEnable(m_general_data.IsHardwareEnable(HI_MBD));
+        //如果启用硬件监控时出错（例如缺少依赖的dll），则显示错误信息
+        std::wstring error_message{ OpenHardwareMonitorApi::GetErrorMessage() };
+        if (!error_message.empty())
+            AfxMessageBox(error_message.c_str(), MB_ICONERROR | MB_OK);
     }
 #endif
 }
